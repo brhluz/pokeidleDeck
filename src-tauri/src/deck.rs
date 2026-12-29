@@ -2,7 +2,7 @@
 
 use crate::{
     accounts,
-    config::{DeckConfig, LayoutMode, WindowBounds, MAX_ACCOUNTS},
+    config::{Account, DeckConfig, LayoutMode, WindowBounds, MAX_ACCOUNTS},
     layout,
 };
 use serde::Serialize;
@@ -200,19 +200,19 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         None => builder.inner_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1).center(),
     };
     let window = builder.build()?;
-    window.add_child(
-        WebviewBuilder::new("deck", WebviewUrl::App("index.html".into())),
-        LogicalPosition::new(0.0, 0.0),
-        LogicalSize::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1),
-    )?;
-    for account in accounts.iter().filter(|a| !a.off) {
-        accounts::spawn(&window, account)?;
-    }
-    if maximized {
-        window.maximize()?;
-    }
-    window.show()?;
-    refresh(app);
+    // No Windows, webview criada dentro do `setup` (um evento do app) pode não nascer: fica a caixa vazia e a
+    // janela em branco. Por isso nascem depois; no macOS o `create_pages` roda aqui mesmo, na hora.
+    let pages = window.clone();
+    create_pages(app, move |app| {
+        if let Err(err) = add_pages(&pages, &accounts) {
+            eprintln!("[deck] não montou a janela principal: {err}");
+        }
+        if maximized {
+            let _ = pages.maximize();
+        }
+        let _ = pages.show();
+        refresh_later(app);
+    });
 
     let handle = app.clone();
     window.on_window_event(move |event| match event {
@@ -242,6 +242,19 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         }
         _ => {}
     });
+    Ok(())
+}
+
+/// A interface do deck e a página de cada conta ligada.
+fn add_pages(window: &Window, accounts: &[Account]) -> tauri::Result<()> {
+    window.add_child(
+        WebviewBuilder::new("deck", WebviewUrl::App("index.html".into())),
+        LogicalPosition::new(0.0, 0.0),
+        LogicalSize::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1),
+    )?;
+    for account in accounts.iter().filter(|a| !a.off) {
+        accounts::spawn(window, account)?;
+    }
     Ok(())
 }
 

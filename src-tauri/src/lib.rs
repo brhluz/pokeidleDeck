@@ -155,6 +155,24 @@ fn remove_rotom_leftovers(app: &tauri::AppHandle) {
     let _ = std::fs::remove_dir_all(dir.join("rotom"));
 }
 
+/// Leva para o `deck.log` os erros que o Tauri só avisa pelo `log`. Webview que não nasce é um deles: o
+/// `add_child` devolve Ok assim mesmo, e sem um logger a janela fica em branco sem registro nenhum.
+#[cfg(windows)]
+struct ErrorLog;
+
+#[cfg(windows)]
+impl log::Log for ErrorLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() == log::Level::Error
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("[{}] {}", record.target(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 /// No Windows o app não tem console: os avisos (`eprintln!`) vão para `deck.log`, na pasta de dados.
 #[cfg(windows)]
 fn log_to_file(app: &tauri::AppHandle) {
@@ -175,5 +193,8 @@ fn log_to_file(app: &tauri::AppHandle) {
         let _ = SetStdHandle(STD_OUTPUT_HANDLE, handle);
     }
     std::mem::forget(file);
+    if log::set_logger(&ErrorLog).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
     std::panic::set_hook(Box::new(|info| eprintln!("[pânico] {info}")));
 }
