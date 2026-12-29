@@ -40,6 +40,24 @@ async fn responds(app: &AppHandle) -> bool {
     sent.is_ok() && tokio::time::timeout(Duration::from_secs(10), rx).await.is_ok()
 }
 
+/// O `add_child` devolve Ok mesmo quando a webview não nasce: só rodar um script prova que ela existe.
+/// Espera até 60 s, porque em máquina lenta a primeira criação demora.
+async fn webview_alive(app: &AppHandle, label: &str) -> (bool, String) {
+    let start = std::time::Instant::now();
+    loop {
+        let result = match app.get_webview(label) {
+            Some(webview) => webkit::call_async(&webview, "return true;", Duration::from_secs(5)).await.map(drop),
+            None => Err("sem webview".to_owned()),
+        };
+        let secs = start.elapsed().as_secs();
+        match result {
+            Ok(()) => return (true, format!("em {secs} s")),
+            Err(err) if secs >= 60 => return (false, format!("após {secs} s: {err}")),
+            Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+        }
+    }
+}
+
 /// A janela de lives já aberta, depois salva duas vezes. Em cada passo a conta fica com a janela e o app
 /// segue respondendo.
 async fn lives_config_save(app: &AppHandle, report: &mut Report) {
@@ -50,16 +68,12 @@ async fn lives_config_save(app: &AppHandle, report: &mut Report) {
         c.lives.kick_slots = 1;
     });
     deck::create_pages(app, move |app| crate::lives::open(app, id));
+    for (label, what) in [("deck".to_owned(), "a interface do deck"), (crate::accounts::label(&id), "a página da conta")] {
+        let (alive, how) = webview_alive(app, &label).await;
+        report.check(alive, format!("janela principal: {what} existe ({how})"));
+    }
     tokio::time::sleep(Duration::from_secs(6)).await;
     report.check(crate::lives::has_window(app, id), "antes de salvar: a janela de lives existe");
-    // O `add_child` devolve Ok mesmo quando a webview não nasce: só rodar um script prova que ela existe.
-    for (label, what) in [("deck".to_owned(), "a interface do deck"), (crate::accounts::label(&id), "a página da conta")] {
-        let alive = match app.get_webview(&label) {
-            Some(webview) => webkit::call_async(&webview, "return true;", Duration::from_secs(10)).await.is_ok(),
-            None => false,
-        };
-        report.check(alive, format!("janela principal: {what} existe"));
-    }
 
     for when in ["1ª vez que salva", "2ª vez que salva"] {
         crate::lives_config::open(app);
