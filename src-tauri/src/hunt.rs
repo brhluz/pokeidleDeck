@@ -87,7 +87,7 @@ fn read_bundle(dir: &Path) -> Result<Bundle, String> {
     }
     let read = |file: &str| -> Result<String, String> {
         let path = dir.join(file);
-        if !path.starts_with(dir) {
+        if !path.starts_with(dir) || file.contains("..") {
             return Err(format!("caminho inválido: {file}"));
         }
         std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))
@@ -253,7 +253,7 @@ pub fn hunt_wishlist() -> Result<serde_json::Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::compare_versions;
+    use super::{compare_versions, read_bundle};
     use std::cmp::Ordering;
 
     #[test]
@@ -261,5 +261,14 @@ mod tests {
         assert_eq!(compare_versions("1.0.19", "1.0.9"), Ordering::Greater);
         assert_eq!(compare_versions("1.0.19", "1.0.19"), Ordering::Equal);
         assert_eq!(compare_versions("1.1", "1.0.20"), Ordering::Greater);
+    }
+
+    #[test]
+    fn refuses_files_outside_the_bundle() {
+        let dir = std::env::temp_dir().join("deck-hunt-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = r#"{"name":"hunt","version":"1","content_scripts":[{"matches":["pokeidle.io"],"css":["../x.css"]}]}"#;
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        assert_eq!(read_bundle(&dir).err().unwrap(), "caminho inválido: ../x.css");
     }
 }
