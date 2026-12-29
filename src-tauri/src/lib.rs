@@ -101,7 +101,12 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
             #[cfg(windows)]
-            log_to_file(handle);
+            {
+                log_to_file(handle);
+                if let Err(err) = webkit::die_with_deck() {
+                    eprintln!("[webview2] sem job: {err}");
+                }
+            }
             hunt::load(handle);
             remove_rotom_leftovers(handle);
             mcp_bridge::start(handle);

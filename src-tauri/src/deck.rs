@@ -222,8 +222,22 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         }
         WindowEvent::Moved(_) => remember_bounds(&handle),
         // As janelas de lives só se escondem ao fechar: sem sair aqui, o deck seguiria rodando invisível.
-        WindowEvent::CloseRequested { .. } => {
+        #[cfg_attr(not(windows), allow(unused_variables))]
+        WindowEvent::CloseRequested { api, .. } => {
             save_window(&handle);
+            #[cfg(windows)]
+            {
+                // Dá 2 s para os navegadores gravarem os logins; o que travar cai com o deck (`webkit::die_with_deck`).
+                api.prevent_close();
+                let app = handle.clone();
+                std::thread::spawn(move || {
+                    app.windows().values().for_each(|w| drop(w.hide()));
+                    app.webviews().values().for_each(|w| drop(w.close()));
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    std::process::exit(0);
+                });
+            }
+            #[cfg(not(windows))]
             handle.exit(0);
         }
         _ => {}

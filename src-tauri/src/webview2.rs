@@ -230,6 +230,20 @@ fn evaluated(json: &str) -> Result<String, String> {
     Ok(v["result"]["value"].as_str().unwrap_or("null").to_owned())
 }
 
+/// Põe o deck num job que acaba com ele: os processos do WebView2 herdam o job e não sobram em segundo
+/// plano, nem travados, nem se o deck cair. O handle fica aberto de propósito.
+/// shortcut: um arquivo baixado e aberto pelo WebView2 fecha junto; se incomodar, pôr só os navegadores no job.
+pub fn die_with_deck() -> windows::core::Result<()> {
+    use windows::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    unsafe {
+        let job = CreateJobObjectW(None, None)?;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32)?;
+        AssignProcessToJobObject(job, GetCurrentProcess())
+    }
+}
+
 /// No WebView2 a página fecha junto com a webview.
 pub fn close_page(_webview: &Webview) {}
 
