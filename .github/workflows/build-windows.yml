@@ -1,0 +1,60 @@
+name: Build Windows (teste)
+
+# Instalador de Windows de uma branch de teste, como artefato: não cria release nem publica o Companion.
+on:
+  push:
+    branches: ["test/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - run: npm test
+
+      - name: Testes do Rust
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Instalador
+        shell: bash
+        run: npx tauri build --bundles nsis --config '{"version":"0.1.3"}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PokeIdle-Deck-windows
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      # Depois do artefato: se o autoteste falhar, o instalador continua disponível. O resultado sai como
+      # anotação, que aparece na página do run.
+      - name: Autoteste da config das lives
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:DECK_DATA_DIR = "$env:RUNNER_TEMP\selftest"
+          $env:DECK_SELFTEST = 'livesconfig'
+          New-Item -ItemType Directory -Force $env:DECK_DATA_DIR | Out-Null
+          $deck = Start-Process src-tauri\target\release\pokeidle-deck.exe -PassThru
+          $done = $deck.WaitForExit(150000)
+          if (-not $done) { Stop-Process -Id $deck.Id -Force; Write-Output '::error::autoteste: o app travou' }
+          Get-Content "$env:DECK_DATA_DIR\selftest-livesconfig.txt", "$env:DECK_DATA_DIR\deck.log" -Encoding utf8 -ErrorAction SilentlyContinue |
+            Select-Object -First 9 | ForEach-Object { Write-Output "::notice::$_" }
+          if (-not $done -or $deck.ExitCode -ne 0) { exit 1 }
