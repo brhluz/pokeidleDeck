@@ -122,6 +122,7 @@ pub fn run() {
             if std::env::var_os("DECK_SELFTEST").is_none() {
                 let handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    deck::PAGES_READY.notified().await;
                     webkit::compile_block_list(&handle).await;
                     let app = handle.clone();
                     let _ = handle.run_on_main_thread(move || {

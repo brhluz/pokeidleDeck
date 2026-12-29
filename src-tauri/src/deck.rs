@@ -2,7 +2,7 @@
 
 use crate::{
     accounts,
-    config::{Account, DeckConfig, LayoutMode, WindowBounds, MAX_ACCOUNTS},
+    config::{DeckConfig, LayoutMode, WindowBounds, MAX_ACCOUNTS},
     layout,
 };
 use serde::Serialize;
@@ -23,6 +23,8 @@ pub const BOTTOM_BAR: f64 = 30.0;
 pub const HEADER: f64 = 34.0;
 const GAP: f64 = 4.0;
 const DEFAULT_SIZE: (f64, f64) = (1400.0, 900.0);
+/// Avisa que a janela principal está montada: as lives só abrem depois, quando criar webview já funciona.
+pub static PAGES_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,7 +181,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let path = dir.join("deck.json");
     let config = DeckConfig::load(&path);
     config.save(&path)?;
-    let (accounts, bounds, maximized) = (config.accounts.clone(), config.window, config.maximized);
+    let (bounds, maximized) = (config.window, config.maximized);
     app.manage(Deck {
         config: Mutex::new(config),
         path,
@@ -200,18 +202,20 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         None => builder.inner_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1).center(),
     };
     let window = builder.build()?;
-    // No Windows, webview criada dentro do `setup` (um evento do app) pode não nascer: fica a caixa vazia e a
-    // janela em branco. Por isso nascem depois; no macOS o `create_pages` roda aqui mesmo, na hora.
+    // No Windows há máquina em que, nos primeiros segundos, a webview não nasce ("identificador da janela é
+    // inválido") e fica a janela em branco. Quem não nasceu é recriado. No macOS o `create_pages` roda aqui
+    // mesmo, na hora.
     let pages = window.clone();
     create_pages(app, move |app| {
-        if let Err(err) = add_pages(&pages, &accounts) {
-            eprintln!("[deck] não montou a janela principal: {err}");
-        }
+        add_pages(&pages);
         if maximized {
             let _ = pages.maximize();
         }
         let _ = pages.show();
         refresh_later(app);
+        #[cfg(windows)]
+        revive_pages(&pages);
+        PAGES_READY.notify_one();
     });
 
     let handle = app.clone();
@@ -245,17 +249,59 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// A interface do deck e a página de cada conta ligada.
-fn add_pages(window: &Window, accounts: &[Account]) -> tauri::Result<()> {
-    window.add_child(
-        WebviewBuilder::new("deck", WebviewUrl::App("index.html".into())),
-        LogicalPosition::new(0.0, 0.0),
-        LogicalSize::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1),
-    )?;
-    for account in accounts.iter().filter(|a| !a.off) {
-        accounts::spawn(window, account)?;
+/// Cria a interface do deck e a página de cada conta ligada que ainda não existem. Devolve quantas tentou criar.
+fn add_pages(window: &Window) -> usize {
+    let app = window.app_handle();
+    let mut tried = 0;
+    if !keep_if_alive(app, "deck") {
+        tried += 1;
+        let added = window.add_child(
+            WebviewBuilder::new("deck", WebviewUrl::App("index.html".into())),
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1),
+        );
+        if let Err(err) = added {
+            eprintln!("[deck] não criou a interface: {err}");
+        }
     }
-    Ok(())
+    let deck = app.state::<Deck>();
+    for account in deck.accounts().iter().filter(|a| !a.off) {
+        if keep_if_alive(app, &accounts::label(&account.id)) {
+            continue;
+        }
+        tried += 1;
+        // O zoom aplicado na webview que não nasceu não vale para a nova.
+        deck.applied_zoom.lock().unwrap().remove(&account.id);
+        if let Err(err) = accounts::spawn(window, account) {
+            eprintln!("[deck] não criou a webview de {}: {err}", account.name);
+        }
+    }
+    tried
+}
+
+/// `true` se a webview existe de verdade. A que não nasceu fica registrada no Tauri (o `add_child` devolve Ok)
+/// mas responde erro: sai do registro, para o nome poder ser usado de novo.
+fn keep_if_alive(app: &AppHandle, label: &str) -> bool {
+    let Some(webview) = app.get_webview(label) else { return false };
+    let alive = webview.position().is_ok();
+    if !alive {
+        let _ = webview.close();
+    }
+    alive
+}
+
+/// Recria, uma vez por segundo, o que não nasceu na abertura. Fora da main thread.
+#[cfg(windows)]
+fn revive_pages(window: &Window) {
+    for attempt in 1..=30 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let tried = add_pages(window);
+        if tried == 0 {
+            return;
+        }
+        eprintln!("[deck] {tried} webview(s) não nasceram na abertura; recriando (tentativa {attempt})");
+        refresh_later(window.app_handle());
+    }
 }
 
 fn fits_a_monitor(app: &AppHandle, bounds: &WindowBounds) -> bool {
