@@ -43,6 +43,7 @@ pub fn start(app: AppHandle, phase: String) {
             "lives" => lives_phase(&app, &mut report).await,
             "hunt" => hunt_phase(&app, &mut report).await,
             "paths" => creation_paths(&app, &mut report).await,
+            "livesconfig" => lives_config_save(&app, &mut report).await,
             "huntlive" => hunt_live(&app, &mut report).await,
             other => report.check(false, format!("fase desconhecida: {other}")),
         }
@@ -659,6 +660,32 @@ async fn creation_paths(app: &AppHandle, report: &mut Report) {
     tokio::time::sleep(Duration::from_secs(5)).await;
     report.check(crate::lives::has_window(app, id), "a central liga as lives da conta");
     report.check(true, "o app seguiu de pé em todos os caminhos");
+}
+
+/// Salvar a config das lives pela própria janela (o IPC de verdade): primeiro sem janela de lives aberta,
+/// depois com ela. Nos dois casos a conta termina com a janela e o app segue respondendo.
+async fn lives_config_save(app: &AppHandle, report: &mut Report) {
+    let id = app.state::<deck::Deck>().accounts()[0].id;
+    for (kick, when) in [("yetz", "sem janela de lives"), ("yetz\\nsurskity", "com a janela já aberta")] {
+        crate::lives_config::open(app);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let Some(window) = app.get_webview_window("lives-config") else {
+            return report.check(false, format!("{when}: a config das lives não abriu"));
+        };
+        // Sem esperar a resposta: salvar fecha a janela que chamou.
+        let script = format!(
+            "setTimeout(() => window.__TAURI_INTERNALS__.invoke('lives_config_set', {{ form: {{ twitch: '', kick: '{kick}', twitchSlots: 0, kickSlots: 1, claimChest: false, accounts: [] }} }}), 300); return true;"
+        );
+        let sent = webkit::call_async(window.as_ref(), &script, Duration::from_secs(5)).await;
+        report.check(sent.is_ok(), format!("{when}: salvar foi chamado ({sent:?})"));
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let alive = tokio::time::timeout(Duration::from_secs(10), on_main(app, |_| ())).await.is_ok();
+        report.check(alive, format!("{when}: o app segue respondendo depois de salvar"));
+        if !alive {
+            return;
+        }
+        report.check(crate::lives::has_window(app, id), format!("{when}: a conta fica com a janela de lives"));
+    }
 }
 
 /// A /hunt com as contas de verdade (DECK_DATA_DIR na pasta do app): não muda nada, só olha a 1ª conta.
