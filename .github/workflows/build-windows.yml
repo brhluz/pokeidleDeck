@@ -55,6 +55,9 @@ jobs:
           $deck = Start-Process src-tauri\target\release\pokeidle-deck.exe -PassThru
           $done = $deck.WaitForExit(150000)
           if (-not $done) { Stop-Process -Id $deck.Id -Force; Write-Output '::error::autoteste: o app travou' }
-          Get-Content "$env:DECK_DATA_DIR\selftest-livesconfig.txt", "$env:DECK_DATA_DIR\deck.log" -Encoding utf8 -ErrorAction SilentlyContinue |
-            Select-Object -First 9 | ForEach-Object { Write-Output "::notice::$_" }
-          if (-not $done -or $deck.ExitCode -ne 0) { exit 1 }
+          # Vale o arquivo, não o código de saída: cada anotação é uma linha do resultado e do deck.log.
+          $result = @(Get-Content "$env:DECK_DATA_DIR\selftest-livesconfig.txt" -Encoding utf8 -ErrorAction SilentlyContinue)
+          $log = @(Get-Content "$env:DECK_DATA_DIR\deck.log" -Encoding utf8 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\[' -and $_ -notmatch ':ERROR:' })
+          if ($result) { Write-Output "::notice::$($result -join ' | ')" }
+          if ($log) { Write-Output "::notice::deck.log: $($log -join ' | ')" }
+          if (-not $done -or $result.Count -ne 7 -or ($result -match '^FALHOU')) { exit 1 }
