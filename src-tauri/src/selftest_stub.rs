@@ -52,6 +52,14 @@ async fn lives_config_save(app: &AppHandle, report: &mut Report) {
     deck::create_pages(app, move |app| crate::lives::open(app, id));
     tokio::time::sleep(Duration::from_secs(6)).await;
     report.check(crate::lives::has_window(app, id), "antes de salvar: a janela de lives existe");
+    // O `add_child` devolve Ok mesmo quando a webview não nasce: só rodar um script prova que ela existe.
+    for (label, what) in [("deck".to_owned(), "a interface do deck"), (crate::accounts::label(&id), "a página da conta")] {
+        let alive = match app.get_webview(&label) {
+            Some(webview) => webkit::call_async(&webview, "return true;", Duration::from_secs(10)).await.is_ok(),
+            None => false,
+        };
+        report.check(alive, format!("janela principal: {what} existe"));
+    }
 
     for when in ["1ª vez que salva", "2ª vez que salva"] {
         crate::lives_config::open(app);

@@ -45,7 +45,7 @@ jobs:
 
       # Depois do artefato: se o autoteste falhar, o instalador continua disponível. O resultado sai como
       # anotação, que aparece na página do run.
-      - name: Autoteste da config das lives
+      - name: Autoteste da janela principal e da config das lives
         shell: pwsh
         timeout-minutes: 5
         run: |
@@ -60,4 +60,4 @@ jobs:
           $log = @(Get-Content "$env:DECK_DATA_DIR\deck.log" -Encoding utf8 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\[' -and $_ -notmatch ':ERROR:' })
           if ($result) { Write-Output "::notice::$($result -join ' | ')" }
           if ($log) { Write-Output "::notice::deck.log: $($log -join ' | ')" }
-          if (-not $done -or $result.Count -ne 7 -or ($result -match '^FALHOU')) { exit 1 }
+          if (-not $done -or $result.Count -ne 9 -or ($result -match '^FALHOU')) { exit 1 }
