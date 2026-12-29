@@ -90,6 +90,5 @@ pub fn lives_config_set(app: AppHandle, window: tauri::WebviewWindow, form: Live
         }
     });
     let _ = window.close();
-    // Cria webviews: no Windows tem de ser fora deste comando (`later` chamado daqui roda na hora).
-    crate::deck::create_pages(&app, lives::restart);
+    crate::deck::later(&app, lives::restart);
 }

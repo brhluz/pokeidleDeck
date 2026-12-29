@@ -133,26 +133,9 @@ pub fn start(app: &AppHandle) {
 
 /// Abre a janela de lives da conta (main thread). Conta desligada ou sem canais: nada.
 pub fn open(app: &AppHandle, id: Uuid) {
-    if !has_window(app, id) {
-        fill(app, id, None);
+    if has_window(app, id) {
+        return;
     }
-}
-
-/// Refaz os players na janela que já existe. Fechar a janela e abrir outra em seguida não dá: o `destroy` do
-/// Tauri só libera o nome quando o loop de eventos roda, e a abertura falharia.
-fn reopen(app: &AppHandle, id: Uuid) {
-    let window = app.get_window(&window_label(id));
-    park(app, id);
-    remove_pages(app, id);
-    fill(app, id, window.clone());
-    if let (false, Some(window)) = (has_window(app, id), window) {
-        let _ = window.destroy();
-        emit_summary(app);
-    }
-}
-
-/// Cria os players da conta, numa janela nova ou na que veio de `reopen`.
-fn fill(app: &AppHandle, id: Uuid, existing: Option<tauri::Window>) {
     let Some(account) = app.state::<Deck>().read(|c| c.accounts.iter().find(|a| a.id == id).cloned()) else {
         return;
     };
@@ -160,34 +143,24 @@ fn fill(app: &AppHandle, id: Uuid, existing: Option<tauri::Window>) {
     if account.off || twitch + kick == 0 {
         return;
     }
-    let title = format!("Lives — {}", account.name);
-    let reused = existing.is_some();
-    let window = match existing {
-        Some(window) => {
-            let _ = window.set_title(&title);
-            window
-        }
-        None => {
-            let builder = WindowBuilder::new(app, window_label(id))
-                .title(title)
-                .inner_size(WINDOW_SIZE.0, WINDOW_SIZE.1)
-                .focused(false)
-                .skip_taskbar(true);
-            // macOS: fora da tela e sem barra de título (o macOS puxa de volta janela com barra que sai da
-            // tela); oculta, o WebKit pararia os players. Windows: só oculta, que o WebView2 segue tocando com
-            // os argumentos do navegador, e a janela fora da tela ou sem barra fica branca.
-            #[cfg(target_os = "macos")]
-            let builder = {
-                let (x, y) = parked_position(app);
-                builder.decorations(false).position(x, y)
-            };
-            #[cfg(not(target_os = "macos"))]
-            let builder = builder.visible(false);
-            match builder.build() {
-                Ok(window) => window,
-                Err(err) => return eprintln!("[lives] não abriu a janela de {}: {err}", account.name),
-            }
-        }
+    let builder = WindowBuilder::new(app, window_label(id))
+        .title(format!("Lives — {}", account.name))
+        .inner_size(WINDOW_SIZE.0, WINDOW_SIZE.1)
+        .focused(false)
+        .skip_taskbar(true);
+    // macOS: fora da tela e sem barra de título (o macOS puxa de volta janela com barra que sai da tela);
+    // oculta, o WebKit pararia os players. Windows: só oculta, que o WebView2 segue tocando com os
+    // argumentos do navegador, e a janela fora da tela ou sem barra fica branca.
+    #[cfg(target_os = "macos")]
+    let builder = {
+        let (x, y) = parked_position(app);
+        builder.decorations(false).position(x, y)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.visible(false);
+    let window = match builder.build() {
+        Ok(window) => window,
+        Err(err) => return eprintln!("[lives] não abriu a janela de {}: {err}", account.name),
     };
     let _ = window.add_child(
         WebviewBuilder::new(ui_label(id), WebviewUrl::App("lives.html".into())),
@@ -273,22 +246,19 @@ fn fill(app: &AppHandle, id: Uuid, existing: Option<tauri::Window>) {
         },
     );
 
-    // A janela reaproveitada já tem o tratador.
-    if !reused {
-        let handle = app.clone();
-        window.on_window_event(move |event| match event {
-            // Fechar no X só tira da tela: as lives continuam juntando pontos.
-            WindowEvent::CloseRequested { api, .. } => {
-                api.prevent_close();
-                park(&handle, id);
-            }
-            WindowEvent::Resized(_) => {
-                remember_points_height(&handle, id);
-                layout(&handle, id);
-            }
-            _ => {}
-        });
-    }
+    let handle = app.clone();
+    window.on_window_event(move |event| match event {
+        // Fechar no X só tira da tela: as lives continuam juntando pontos.
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            park(&handle, id);
+        }
+        WindowEvent::Resized(_) => {
+            remember_points_height(&handle, id);
+            layout(&handle, id);
+        }
+        _ => {}
+    });
     layout(app, id);
     apply(app, id);
     app.state::<Lives>().check_now.store(true, Ordering::Relaxed);
@@ -301,26 +271,18 @@ fn fill(app: &AppHandle, id: Uuid, existing: Option<tauri::Window>) {
 
 /// Fecha a janela e os players da conta (lives desligadas na conta, conta desligada ou removida).
 pub fn close(app: &AppHandle, id: Uuid) {
-    if !remove_pages(app, id) {
-        return;
+    let Some(state) = app.state::<Lives>().windows.lock().unwrap().remove(&id) else { return };
+    close_chats(app, &state.chats);
+    for slot in &state.slots {
+        if let Some(webview) = app.get_webview(&slot.label) {
+            webkit::close_page(&webview);
+            let _ = webview.close();
+        }
     }
     if let Some(window) = app.get_window(&window_label(id)) {
         let _ = window.destroy();
     }
     emit_summary(app);
-}
-
-/// Tira os players, os chats e a barra de abas da conta, sem fechar a janela. `false`: não havia lives.
-fn remove_pages(app: &AppHandle, id: Uuid) -> bool {
-    let Some(state) = app.state::<Lives>().windows.lock().unwrap().remove(&id) else { return false };
-    close_chats(app, &state.chats);
-    for label in state.slots.iter().map(|s| s.label.clone()).chain([ui_label(id)]) {
-        if let Some(webview) = app.get_webview(&label) {
-            webkit::close_page(&webview);
-            let _ = webview.close();
-        }
-    }
-    true
 }
 
 fn with_slot(app: &AppHandle, id: Uuid, label: &str, change: impl FnOnce(&mut Slot)) {
@@ -544,7 +506,7 @@ pub fn official_changed(app: &AppHandle) {
         if stale {
             let ids: Vec<Uuid> = app.state::<Lives>().windows.lock().unwrap().keys().copied().collect();
             for id in ids {
-                reopen(app, id);
+                close(app, id);
             }
         }
         let ids = app.state::<Deck>().read(|c| {
@@ -1075,11 +1037,7 @@ pub fn restart(app: &AppHandle) {
     let ids = app.state::<Deck>().read(|c| c.lives_accounts());
     let open_now: Vec<Uuid> = lives.windows.lock().unwrap().keys().copied().collect();
     for id in open_now {
-        if ids.contains(&id) {
-            reopen(app, id);
-        } else {
-            close(app, id);
-        }
+        close(app, id);
     }
     for id in ids {
         open(app, id);
